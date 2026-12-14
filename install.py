@@ -13,7 +13,7 @@ from io import StringIO
 
 from weecfg.extension import ExtensionInstaller
 
-VERSION = "2.1.4"
+VERSION = "2.1.5"
 
 def loader():
     """ Load and return the extension installer. """
