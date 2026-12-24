@@ -700,8 +700,10 @@ class MQTTPublish(StdService):
                 minmax = None
 
             fields_dict = topic_dict.get("fields", None)
-            fields = {}
-            if fields_dict is not None:
+            loop_fields, archive_fields = {}, {}
+            if fields_dict is None:
+                self.logger.logerr(f"Topic, {topic}, has no [[[[fields]]]] section, so it has no data to publish.")
+            else:
                 loop_fields, archive_fields = self.configure_fields(fields_dict,
                                                ignore,
                                                publish_none_value,

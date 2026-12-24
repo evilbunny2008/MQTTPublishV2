@@ -184,6 +184,17 @@ class TestPeriods(unittest.TestCase):
         self.assertNotIn("alltime_outTemp_max", self.get_fields({"last_year": "true"}, {}))
 
 
+class TestMissingFields(unittest.TestCase):
+    def test_topic_without_fields(self):
+        config = configobj.ConfigObj()
+        # First on its own, and then after a topic that does have fields
+        config["topics"] = {"empty1": {}, "full": {"fields": {"outTemp": {}}}, "empty2": {}}
+        for topics in configure_topics(config):
+            self.assertEqual(topics["empty1"]["fields"], {})
+            self.assertIn("outTemp", topics["full"]["fields"])
+            self.assertEqual(topics["empty2"]["fields"], {})
+
+
 class TestConnectionRefused(unittest.TestCase):
     def test_not_connected(self):
         for (cls, reason) in ((user.MQTTPublishV2.PublisherV1, 5), (user.MQTTPublishV2.PublisherV2, mock.Mock(value=135))):
