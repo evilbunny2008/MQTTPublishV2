@@ -17,6 +17,7 @@ import logging
 import os
 import random
 import ssl
+import sys
 import threading
 import time
 import traceback
@@ -33,9 +34,6 @@ from weewx.engine import StdService
 
 from user.MQTTPublishV2HA import HomeAssistant
 
-
-class CannotConnectError(ConnectionError):
-    """ Cannot connect to broker. """
 
 # log = logging.getLogger(__name__)
 def setup_logging(logging_level, config_dict):
@@ -79,12 +77,12 @@ class AbstractPublisher(abc.ABC):
         self.mqtt_config = mqtt_config
         self.home_assistant = mqtt_config.get("home_assistant")
 
-        # Number of seconds to wait for connection processing
-        # ToDo: make configurable
-        self.wait_for_connection = 1
+        # The QoS > 0 messages that the broker has not confirmed yet
+        self.unconfirmed = []
 
         self.client = self.get_client(mqtt_config["clientid"], mqtt_config["protocol"])
         self.set_callbacks(mqtt_config["log_mqtt"])
+        self.client.on_connect_fail = self.on_connect_fail
         if self.home_assistant is not None:
             self.client.on_message = self.home_assistant.on_message
 
@@ -117,61 +115,57 @@ class AbstractPublisher(abc.ABC):
         return PublisherV1(logger, publisher, mqtt_config)
 
     def _connect(self):
-        try:
-            self.connect(self.mqtt_config["host"], self.mqtt_config["port"], self.mqtt_config["keepalive"])
-        except Exception as exception:  # want to catch all pylint: disable=broad-exception-caught
-            self.logger.logerr(f"MQTT connect failed with {type(exception)} and reason {exception}.")
-        retries = 0
-        # Give the connection logic some time to execute
-        time.sleep(self.wait_for_connection)
-        # Allow the MQTT processing to happen, after allowing the connection processing to complete.
-        self.client.loop(timeout=0.1)
-        while not self.connected and self.publisher.running:
-            self.logger.loginf(f"Waiting {self.mqtt_config['wait_between_retries']} seconds to connect.")
-            # loop seems to break before connect, perhaps due to logging
-            self.client.loop(timeout=0.1)
-            time.sleep(self.mqtt_config["wait_between_retries"])
+        """ Start paho's network thread, it makes the first connection and all of the reconnections. """
+        self.logger.loginf(f"Connecting to {self.mqtt_config['host']}:{self.mqtt_config['port']}.")
+        self.client.reconnect_delay_set(min_delay=self.mqtt_config["min_delay"], max_delay=self.mqtt_config["max_delay"])
+        self.connect_async(self.mqtt_config["host"], self.mqtt_config["port"], self.mqtt_config["keepalive"])
+        self.client.loop_start()
 
-            retries += 1
-            if retries > self.mqtt_config["max_retries"]:
-                # Shut thread down, a bit of a hack
-                self.publisher.running = False
+    def stop(self):
+        """ Disconnect from the broker, after giving it time to confirm the last messages. """
+        if self.connected:
+            # MQTT's LWT is sent from the broker on an unexpected disconnect.
+            # So we need to send an offline message on an "expected" disconnect.
+            if self.lwt_dict is not None and to_bool(self.lwt_dict.get("enable", True)):
+                self.publish_message(0,
+                                     to_int(self.lwt_dict.get("qos", 0)),
+                                     to_bool(self.lwt_dict.get("retain", True)),
+                                     self.lwt_dict.get("topic", "status"),
+                                     self.lwt_dict.get("offline_payload", "offline"))
+            self._wait_for_unconfirmed(self.mqtt_config["wait_for_inflight"])
+
+        self.client.disconnect()
+        self.client.loop_stop()
+
+    def _wait_for_unconfirmed(self, timeout):
+        """ Wait, up to timeout seconds in total, for the broker to confirm the outstanding messages. """
+        deadline = time.monotonic() + timeout
+        while self.connected and time.monotonic() < deadline:
+            self._prune_unconfirmed()
+            if not self.unconfirmed:
                 return
+            time.sleep(0.05)
 
-            try:
-                self.connect(self.mqtt_config["host"], self.mqtt_config["port"], self.mqtt_config["keepalive"])
-                time.sleep(self.wait_for_connection)
-                self.client.loop(timeout=.1)
-                self.logger.logdbg("After retrying connect call.")
-            except Exception as exception:  # want to catch all pylint: disable=broad-exception-caught
-                self.logger.logerr(f"MQTT connect retry {retries} failed with {type(exception)} and reason {exception}.")
+        self._prune_unconfirmed()
+        if self.unconfirmed:
+            self.logger.logerr(f"Stopping with {len(self.unconfirmed)} messages not confirmed by the broker.")
 
-    def _reconnect(self):
-        self.logger.logdbg("Attempting to reconnect.")
+    def _prune_unconfirmed(self):
+        self.unconfirmed = [message for message in self.unconfirmed if not self._is_confirmed(message)]
+
+    @staticmethod
+    def _is_confirmed(message):
         try:
-            self.client.reconnect()
-        except Exception as exception:  # want to catch all pylint: disable=broad-exception-caught
-            self.logger.logerr(f"MQTT reconnect failed with {type(exception)} and reason {exception}.")
-        self.logger.logdbg("After reconnect call.")
-        retries = 0
-        time.sleep(self.wait_for_connection)
-        self.client.loop(timeout=0.1)
-        while not self.connected and self.publisher.running:
-            self.logger.loginf(f"Waiting {self.mqtt_config['wait_between_retries']} seconds to (re)connect.")
-            self.client.loop(timeout=0.1)
-            time.sleep(self.mqtt_config["wait_between_retries"])
+            return message.is_published()
+        except (RuntimeError, ValueError):
+            # paho was unable to send it, so there is nothing to wait for
+            return True
 
-            retries += 1
-            if retries > self.mqtt_config["max_retries"]:
-                raise CannotConnectError
-
-            try:
-                self.client.reconnect()
-                time.sleep(self.wait_for_connection)
-                self.client.loop(timeout=.1)
-                self.logger.logdbg("After retrying reconnect call.")
-            except Exception as exception:  # want to catch all pylint: disable=broad-exception-caught
-                self.logger.logerr(f"MQTT reconnect {retries} failed with {type(exception)} and reason {exception}.")
+    def on_connect_fail(self, _client, _userdata):
+        """ The on_connect_fail callback, called when the broker cannot be reached. """
+        # paho does not pass on the reason, but calls this while handling the exception
+        self.logger.logerr(f"Unable to connect to {self.mqtt_config['host']}:{self.mqtt_config['port']}, "
+                           f"will try again: {sys.exc_info()[1]}")
 
     def _config_tls(self, tls_dict):
         """ Configure TLS."""
@@ -272,13 +266,15 @@ class AbstractPublisher(abc.ABC):
 
     def publish_message(self, time_stamp, qos, retain, topic, data):
         """ Publish the message. """
-        if not self.connected:
-            self._reconnect()
-        #self.logger.logdbg(f"publishing: {topic} {data}")
-        mqtt_message_info = self.client.publish(topic, data, qos=qos, retain=retain)
-        #self.logger.logdbg(f"At {int(time.time())} publishing: {int(time_stamp)} {mqtt_message_info.mid} {qos} {topic}")
+        message = self.client.publish(topic, data, qos=qos, retain=retain)
+        #self.logger.logdbg(f"At {int(time.time())} publishing: {int(time_stamp)} {message.mid} {qos} {topic}")
 
-        self.client.loop(timeout=0.1)
+        # When the connection was just lost, paho keeps the QoS > 0 messages and sends them after reconnecting
+        if message.rc != mqtt.MQTT_ERR_SUCCESS and not (message.rc == mqtt.MQTT_ERR_NO_CONN and qos > 0):
+            self.logger.logerr(f"Unable to publish to {topic}: {mqtt.error_string(message.rc)}")
+        elif qos > 0:
+            self._prune_unconfirmed()
+            self.unconfirmed.append(message)
 
     def get_client(self, client_id, protocol):
         """ Get the MQTT client. """
@@ -288,9 +284,9 @@ class AbstractPublisher(abc.ABC):
         """ Setup the MQTT callbacks. """
         raise NotImplementedError("Method 'set_callbacks' is not implemented")
 
-    def connect(self, host, port, keepalive):
-        """ Connect to the MQTT server. """
-        raise NotImplementedError("Method 'connect' is not implemented")
+    def connect_async(self, host, port, keepalive):
+        """ Set the MQTT server that the network thread connects to. """
+        raise NotImplementedError("Method 'connect_async' is not implemented")
 
     def on_log(self, client, userdata, level, msg):
         """ The on_log callback. """
@@ -336,8 +332,8 @@ class PublisherV1(AbstractPublisher):
         self.client.on_disconnect = self.on_disconnect
         self.client.on_publish = self.on_publish
 
-    def connect(self, host, port, keepalive):
-        self.client.connect(host, port, keepalive)
+    def connect_async(self, host, port, keepalive):
+        self.client.connect_async(host, port, keepalive)
 
     def on_log(self, _client, _userdata, level, msg):
         self.mqtt_logger[level](f"MQTT log: {msg}")
@@ -379,9 +375,7 @@ class PublisherV1(AbstractPublisher):
         else:
             self.logger.logerr(f"Disconnected with result code {int(rc)}, {mqtt.error_string(rc)}")
 
-        # As of 1.6.1, Paho MQTT cannot have a callback invoke a second callback. So we won't attempt to reconnect here.
-        # Because that would cause the on_connect callback to be called. Instead we will just mark as not connected.
-        # And check the flag before attempting to publish.
+        # paho's network thread takes care of reconnecting
         self.connected = False
 
     def on_publish(self, _client, _userdata, mid, reason_codes=None, properties=None):
@@ -404,8 +398,8 @@ class PublisherV2(AbstractPublisher):
         self.client.on_disconnect = self.on_disconnect
         self.client.on_publish = self.on_publish
 
-    def connect(self, host, port, keepalive):
-        self.client.connect(host=host, port=port, keepalive=keepalive, clean_start=True)
+    def connect_async(self, host, port, keepalive):
+        self.client.connect_async(host=host, port=port, keepalive=keepalive, clean_start=True)
 
     def on_log(self, _client, _userdata, level, msg):
         self.mqtt_logger[level](f"MQTT log: {msg}")
@@ -437,10 +431,7 @@ class PublisherV2(AbstractPublisher):
         else:
             self.logger.logerr(f"Disconnected with result code {int(int(reason_code.value))}")
 
-        # ToDo: research how it works with v2
-        # As of 1.6.1, Paho MQTT cannot have a callback invoke a second callback. So we won't attempt to reconnect here.
-        # Because that would cause the on_connect callback to be called. Instead we will just mark as not connected.
-        # And check the flag before attempting to publish.
+        # paho's network thread takes care of reconnecting
         self.connected = False
 
     def on_publish(self, _client, _userdata, mid, _reason_codes, _properties):
@@ -457,8 +448,8 @@ class PublisherV2MQTT3(PublisherV2):
                            userdata=None,
                            clean_session=True)
 
-    def connect(self, host, port, keepalive):
-        self.client.connect(host=host, port=port, keepalive=keepalive)
+    def connect_async(self, host, port, keepalive):
+        self.client.connect_async(host=host, port=port, keepalive=keepalive)
 
 class PublishWeeWX():
     """ Backwards compatibility class."""
@@ -508,8 +499,12 @@ class MQTTPublish(StdService):
         self.mqtt_config = {}
         self.mqtt_config["keepalive"] = to_int(service_dict.get("keepalive", 60))
 
-        self.mqtt_config["max_retries"] = to_int(service_dict.get("max_retries", 5))
-        self.mqtt_config["wait_between_retries"] = to_int(service_dict.get("wait_between_retries", 5))
+        self.mqtt_config["min_delay"] = to_int(service_dict.get("min_delay", 1))
+        self.mqtt_config["max_delay"] = to_int(service_dict.get("max_delay", 60))
+        self.mqtt_config["wait_for_inflight"] = to_float(service_dict.get("wait_for_inflight", 2))
+        for option in ("max_retries", "wait_between_retries"):
+            if option in service_dict:
+                self.logger.loginf(f"'{option}' is no longer used, see 'min_delay' and 'max_delay'.")
         self.mqtt_config["log_mqtt"] = to_bool(service_dict.get("log_mqtt", service_dict.get("mqtt_log", False)))
         self.mqtt_config["host"] = service_dict.get("host", "localhost")
         self.mqtt_config["port"] = to_int(service_dict.get("port", 1883))
@@ -589,7 +584,9 @@ class MQTTPublish(StdService):
                          year=False,
                          last_year=False,
                          alltime=False,
-                         minmax=None):
+                         minmax=None,
+                         round_to=None,
+                         suppression_threshold=0):
 
         """ Configure the fields. """
         fields = {}
@@ -621,6 +618,9 @@ class MQTTPublish(StdService):
                 fields[field]["append_unit_label"] = to_bool(field_dict.get("append_unit_label", append_unit_label))
                 fields[field]["conversion_type"] = field_dict.get("conversion_type", conversion_type)
                 fields[field]["format_string"] = field_dict.get("format_string", format_string)
+                fields[field]["round"] = to_int(field_dict.get("round", round_to))
+                fields[field]["suppression_threshold"] = to_float(field_dict.get("suppression_threshold",
+                                                                                 suppression_threshold))
 
                 tmp_minmax = field_dict.get("minmax", minmax)
 
@@ -712,6 +712,13 @@ class MQTTPublish(StdService):
             conversion_type = topic_dict.get("conversion_type", default_conversion_type)
             format_string = topic_dict.get("format", default_format_string)
 
+            round_to = topic_dict.get("round", service_dict.get("round", None))
+            suppression_threshold = topic_dict.get("suppression_threshold", service_dict.get("suppression_threshold", 0))
+            minimum_interval = to_float(topic_dict.get("minimum_interval", service_dict.get("minimum_interval", 0)))
+            if minimum_interval and retain and data_type != "individual":
+                self.logger.logerr(f"Topic, {topic}, has both 'minimum_interval' and 'retain' set, "
+                                   "so the retained message will not always have all of the fields.")
+
             day = to_bool(topic_dict.get("day", False))
             yesterday = to_bool(topic_dict.get("yesterday", False))
             month = to_bool(topic_dict.get("month", False))
@@ -743,7 +750,9 @@ class MQTTPublish(StdService):
                                                year,
                                                last_year,
                                                alltime,
-                                               minmax)
+                                               minmax,
+                                               round_to,
+                                               suppression_threshold)
 
             if "loop" in binding:
                 if not publish:
@@ -760,6 +769,7 @@ class MQTTPublish(StdService):
                 topics_loop[topic]["append_unit_label"] = append_unit_label
                 topics_loop[topic]["conversion_type"] = conversion_type
                 topics_loop[topic]["format"] = format_string
+                topics_loop[topic]["minimum_interval"] = minimum_interval
                 topics_loop[topic]["fields"] = dict(loop_fields)
 
             if "archive" in binding:
@@ -777,6 +787,7 @@ class MQTTPublish(StdService):
                 topics_archive[topic]["append_unit_label"] = append_unit_label
                 topics_archive[topic]["conversion_type"] = conversion_type
                 topics_archive[topic]["format"] = format_string
+                topics_archive[topic]["minimum_interval"] = minimum_interval
                 topics_archive[topic]["fields"] = dict(archive_fields)
 
         #self.logger.logdbg(f"Loop topics: {topics_loop}")
@@ -803,15 +814,16 @@ class MQTTPublish(StdService):
 
         #self.logger.loginf(f"event.packet: {event.packet}")
 
-        self._handle_record("loop", event.packet)
+        self._handle_record("loop", dict(event.packet))
 
     def new_archive_record(self, event):
         """ Handle archive records. """
 
         #self.logger.loginf(f"event.record: {event.record}")
 
-        self._handle_record("archive", event.record)
+        self._handle_record("archive", dict(event.record))
 
+    # The records are copied, as other services can still change them while the publishing thread is using them
     def _handle_record(self, data_type, data):
         if not self._thread.is_alive():
             if self.thread_restarts < self.max_thread_restarts:
@@ -884,11 +896,13 @@ class PublishWeeWXThread(threading.Thread):
         self.mqtt_config = mqtt_config
         self.topics_loop = topics_loop
         self.topics_archive = topics_archive
-        self.lwt_dict = mqtt_config.get("lwt")
         self.home_assistant = mqtt_config.get("home_assistant")
 
         self.data_queue = data_queue
         self.threading_event = threading.Event()
+
+        # The last value of each field of the topics that have a minimum_interval
+        self.last_published = {}
 
         # ToDo: Rename? It doesn't truly signfy running - more that the thread exists
         self.running = True
@@ -964,6 +978,10 @@ class PublishWeeWXThread(threading.Thread):
         #logger.loginf(f"value: {value}")
         #logger.loginf(f"converted_value: {converted_value}")
 
+        round_to = field_dict.get("round")
+        if round_to is not None and isinstance(converted_value, float):
+            converted_value = round(converted_value, round_to)
+
         conversion_type = field_dict.get("conversion_type", topic_dict.get("conversion_type"))
         format_string = field_dict.get("format_string", topic_dict.get("format"))
         if conversion_type == "integer":
@@ -997,76 +1015,91 @@ class PublishWeeWXThread(threading.Thread):
         if self.home_assistant is not None:
             self.home_assistant.update(self.publisher, time_stamp, topic, topic_dict, record)
 
+    def _remove_unchanged(self, time_stamp, topic, topic_dict, record):
+        """ Remove the fields that have not changed enough since they were last published.
+            All of the fields are kept once every minimum_interval minutes. """
+        interval = int(time_stamp // (topic_dict["minimum_interval"] * 60))
+        last_published = self.last_published.setdefault(topic, {})
+
+        changed_record = {}
+        for field, value in record.items():
+            (last_interval, last_value) = last_published.get(field, (None, None))
+            threshold = topic_dict["fields"][field]["suppression_threshold"]
+            if interval != last_interval or self._has_changed(value, last_value, threshold):
+                changed_record[field] = value
+                last_published[field] = (interval, value)
+
+        return changed_record
+
+    @staticmethod
+    def _has_changed(value, last_value, threshold):
+        try:
+            return abs(float(value) - float(last_value)) > threshold
+        except (TypeError, ValueError):
+            # At least one of them is None or text
+            return value != last_value
+
     def publish_row(self, time_stamp, data, topics):
         """ Publish the data. """
-        record = data
+        for topic, topic_dict in topics.items():
+            record = self.update_record(topic_dict, data)
+            if topic_dict["type"] != "keyword":
+                self._update_home_assistant(time_stamp, topic, topic_dict, record)
 
-        for topic in topics:
-            if topics[topic]["type"] == "json":
-                updated_record = self.update_record(topics[topic], record)
-                self._update_home_assistant(time_stamp, topic, topics[topic], updated_record)
-                self.publisher.publish_message(time_stamp,
-                                               topics[topic]["qos"],
-                                               topics[topic]["retain"],
-                                               topic,
-                                               json.dumps(updated_record))
-            if topics[topic]["type"] == "keyword":
-                updated_record = self.update_record(topics[topic], record)
-                data_keyword = ", ".join(f"{key}={val}" for (key, val) in updated_record.items())
-                self.publisher.publish_message(time_stamp,
-                                               topics[topic]["qos"],
-                                               topics[topic]["retain"],
-                                               topic,
-                                               data_keyword)
-            if topics[topic]["type"] == "individual":
-                updated_record = self.update_record(topics[topic], record)
-                self._update_home_assistant(time_stamp, topic, topics[topic], updated_record)
-                for key, value in updated_record.items():
-                    self.publisher.publish_message(time_stamp,
-                                                   topics[topic]["qos"],
-                                                   topics[topic]["retain"],
-                                                   topic + "/" + key,
-                                                   value)
+            if topic_dict.get("minimum_interval"):
+                record = self._remove_unchanged(time_stamp, topic, topic_dict, record)
+                if not record:
+                    continue
+
+            if topic_dict["type"] == "json":
+                messages = {topic: json.dumps(record)}
+            elif topic_dict["type"] == "keyword":
+                messages = {topic: ", ".join(f"{key}={val}" for (key, val) in record.items())}
+            elif topic_dict["type"] == "individual":
+                messages = {f"{topic}/{key}": value for (key, value) in record.items()}
+            else:
+                messages = {}
+
+            for message_topic, payload in messages.items():
+                self.publisher.publish_message(time_stamp, topic_dict["qos"], topic_dict["retain"], message_topic, payload)
+
+    def _wait(self, seconds):
+        """ Wait for something to do, for up to the number of seconds. """
+        self.threading_event.wait(seconds)
+        self.threading_event.clear()
 
     def run(self):
         self.logger.loginf(f"Starting publishing loop {self.name}.")
         threading.current_thread().name = f"MQTTPublish-{threading.get_native_id()}"
 
-        # need to instantiate inside thread
-        self.publisher = AbstractPublisher.get_publisher(self.logger, self, self.mqtt_config)
+        try:
+            # need to instantiate inside thread
+            self.publisher = AbstractPublisher.get_publisher(self.logger, self, self.mqtt_config)
 
-        with weewx.manager.open_manager(self.manager_dict) as db_manager:
-            self.db_manager = db_manager
-            while self.running:
-                try:
-                    data2 = self.data_queue.get_nowait()
+            with weewx.manager.open_manager(self.manager_dict) as db_manager:
+                self.db_manager = db_manager
+                while self.running:
+                    if not self.publisher.connected:
+                        # Leave the data in the queue until it can be sent
+                        self._wait(1)
+                        continue
+
+                    try:
+                        data2 = self.data_queue.get_nowait()
+                    except Queue.Empty:
+                        self._wait(5)
+                        continue
+
                     # self.logger.logdbg(f"pulled from the data_queue: {data2}")
-                    time_stamp = data2["time_stamp"]
-                    data_type = data2["type"]
-                    data = data2["data"]
-                    if data_type == "loop":
-                        self.publish_row(time_stamp, data, self.topics_loop)
-                    elif data_type == "archive":
-                        self.publish_row(time_stamp, data, self.topics_archive)
+                    if data2["type"] == "loop":
+                        self.publish_row(data2["time_stamp"], data2["data"], self.topics_loop)
+                    elif data2["type"] == "archive":
+                        self.publish_row(data2["time_stamp"], data2["data"], self.topics_archive)
                     else:
-                        self.logger.logerr(f"Unknown data type, {data_type}")
-                except Queue.Empty:
-                    # ToDo: this causes another connection, seems to cause no harm
-                    # does cause a socket error/disconnect message on the server
-                    self.publisher.client.loop(timeout=0.1)
-                    # ToDo: - investigate my "sleep" implementation
-                    self.threading_event.wait(self.mqtt_config["keepalive"] / 4)
-                    self.threading_event.clear()
-                except CannotConnectError:
-                    self.running = False
+                        self.logger.logerr(f"Unknown data type, {data2['type']}")
+        finally:
+            # Otherwise the network thread would stay connected when this thread fails
+            if self.publisher is not None:
+                self.publisher.stop()
 
-        # MQTT's LWT is sent from the broker on an unexpected disconnect.
-        # So we need to send an offline message on an "expected" disconnect.
-        if self.lwt_dict is not None and to_bool(self.lwt_dict.get("enable", True)):
-            self.publisher.client.publish(topic=self.lwt_dict.get("topic", "status"),
-                                          payload=self.lwt_dict.get("offline_payload", "offline"),
-                                          qos=to_int(self.lwt_dict.get("qos", 0)),
-                                          retain=to_bool(self.lwt_dict.get("retain", True)))
-
-        self.publisher.client.disconnect()
         self.logger.loginf(f"Exited publishing loop {self.name}.")

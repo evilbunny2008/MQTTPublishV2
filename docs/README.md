@@ -15,6 +15,9 @@ the configuration of the two is not interchangeable.
 - Publish one observation as several fields, for example `windDir` in degrees and as a compass point.
 - Publish daily, monthly, yearly and all time statistics, see [Statistics](#statistics).
 - [Home Assistant discovery](home-assistant/index.md), so the published data shows up in Home Assistant by itself.
+- Optionally publish only [what has changed](common-options/topics/topic-name/index.md#minimum_interval).
+- Reconnects by itself, and then sends the data collected in the meantime.
+  With a `qos` of `0`, a message sent just as the connection is lost can still go missing.
 - [TLS](common-options/tls.md) and [last will](common-options/lwt.md) support.
 
 ## Prerequisites
@@ -141,6 +144,7 @@ See [Home Assistant discovery](home-assistant/index.md) for all of the options.
 - The period settings of a field no longer carry over to the fields after it. Set them for the topic, or for each field.
 - `alltime` no longer follows `last_year`, it has to be set if it is wanted.
 - `log_mqtt` is now honoured, it was ignored before.
-- A connection that the broker refuses, such as for a wrong password, is now logged as an error and retried up to `max_retries` times.
+- A connection that the broker refuses, such as for a wrong password, is now logged as an error.
+- `max_retries` and `wait_between_retries` are no longer used. Reconnecting is tried until it works, see [`min_delay`](common-options/index.md#min_delay).
 - `tls_version` now defaults to `tls` instead of `tlsv12`, so TLS 1.3 is used when the broker supports it. It can be required with `tlsv13`.
 - `format_string` of a field is now used, before it was always the `format` of the topic.

@@ -42,7 +42,6 @@ class PublisherBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': 0,
         }
         config = configobj.ConfigObj(config_dict)
 
@@ -72,7 +71,6 @@ class PublisherBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': 0,
         }
         config = configobj.ConfigObj(config_dict)
 
@@ -100,7 +98,6 @@ class PublisherBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': 0,
         }
         config = configobj.ConfigObj(config_dict)
 
@@ -126,7 +123,6 @@ class PublisherBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': 0,
         }
         config = configobj.ConfigObj(config_dict)
 
@@ -152,7 +148,6 @@ class PublisherBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': 0,
         }
         config = configobj.ConfigObj(config_dict)
 
@@ -165,122 +160,75 @@ class PublisherBase(unittest.TestCase):
 
                         mock_username_pw_set.assert_called_once_with(config_dict['username'], config_dict['password'])
 
-    def test_connect_connection(self):
-        mock_logger = mock.Mock()
-        mock_publisher = mock.Mock()
-
+    def get_sut(self, **options):
         config_dict = {
             'protocol': getattr(paho.mqtt.client, self.protocol_string, 0),
             'clientid': helpers.random_string(),
-            'log_mqtt': random.choice([True, False]),
+            'log_mqtt': False,
             'username': None,
             'password': None,
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.choice([0, 2]),
+            'min_delay': 1,
+            'max_delay': 60,
+            'wait_for_inflight': 0.2,
+            **options
         }
-        config = configobj.ConfigObj(config_dict)
+        with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
+            with mock.patch.object(mqttstubs.ClientStub, 'connect_async') as self.mock_connect_async:
+                with mock.patch.object(mqttstubs.ClientStub, 'loop_start') as self.mock_loop_start:
+                    SUT = self.class_under_test(mock.Mock(), mock.Mock(), config_dict)
+        SUT.client = mock.Mock()
+        return SUT
 
-        with mock.patch('user.MQTTPublishV2.time'):
-            with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
-                with mock.patch.object(user.MQTTPublishV2.mqtt.Client,
-                                       'connect',
-                                       side_effect=mqttstubs.ClientStub.connect_with_connection,
-                                       autospec=True) as mock_connect:
+    def test_connect(self):
+        SUT = self.get_sut()
 
-                    self.class_under_test(mock_logger, mock_publisher, config)
+        self.mock_connect_async.assert_called_once()
+        self.mock_loop_start.assert_called_once_with()
+        self.assertFalse(SUT.connected)
 
-                    self.assertEqual(mock_connect.call_count, 1)
+    def test_on_connect_fail(self):
+        SUT = self.get_sut()
+        try:
+            raise OSError('the reason')
+        except OSError:
+            SUT.on_connect_fail(None, None)
 
-    def test_connect_no_connection(self):
-        mock_logger = mock.Mock()
-        mock_publisher = mock.Mock()
+        self.assertIn('the reason', SUT.logger.logerr.call_args.args[0])
 
-        config_dict = {
-            'protocol': getattr(paho.mqtt.client, self.protocol_string, 0),
-            'clientid': helpers.random_string(),
-            'log_mqtt': random.choice([True, False]),
-            'username': None,
-            'password': None,
-            'host': helpers.random_string(),
-            'port': random.randint(1, 65535),
-            'keepalive': random.randint(1, 30),
-            'max_retries': random.choice([0, 2]),
-            'wait_between_retries': random.randint(0, 10),
-        }
-        config = configobj.ConfigObj(config_dict)
+    def test_publish_not_accepted(self):
+        for (rc, qos, is_error, unconfirmed) in ((paho.mqtt.client.MQTT_ERR_SUCCESS, 0, False, 0),
+                                                 (paho.mqtt.client.MQTT_ERR_SUCCESS, 1, False, 1),
+                                                 (paho.mqtt.client.MQTT_ERR_NO_CONN, 0, True, 0),
+                                                 (paho.mqtt.client.MQTT_ERR_NO_CONN, 1, False, 1),
+                                                 (paho.mqtt.client.MQTT_ERR_QUEUE_SIZE, 1, True, 0)):
+            SUT = self.get_sut()
+            SUT.client.publish.return_value.rc = rc
+            SUT.publish_message(0, qos, False, 'topic', 'data')
+            self.assertEqual(SUT.logger.logerr.called, is_error)
+            self.assertEqual(len(SUT.unconfirmed), unconfirmed)
 
-        with mock.patch('user.MQTTPublishV2.time'):
-            with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
-                with mock.patch.object(user.MQTTPublishV2.mqtt.Client,
-                                       'connect',
-                                       side_effect=mqttstubs.ClientStub.connect_without_connection,
-                                       autospec=True) as mock_connect:
+    def test_stop(self):
+        for (published, is_error) in (([False, False, True], False), ([False] * 100, True)):
+            SUT = self.get_sut(lwt={'topic': 'status', 'qos': 1})
+            SUT.connected = True
+            SUT.client.publish.return_value.rc = paho.mqtt.client.MQTT_ERR_SUCCESS
+            SUT.client.publish.return_value.is_published.side_effect = published
+            SUT.stop()
 
-                    self.class_under_test(mock_logger, mock_publisher, config)
+            SUT.client.publish.assert_called_once_with('status', 'offline', qos=1, retain=True)
+            self.assertEqual(SUT.logger.logerr.called, is_error)
+            SUT.client.disconnect.assert_called_once_with()
+            SUT.client.loop_stop.assert_called_once_with()
 
-                    self.assertEqual(mock_connect.call_count, config_dict['max_retries'] + 1)
+    def test_stop_when_not_connected(self):
+        SUT = self.get_sut(lwt={'topic': 'status'})
+        SUT.stop()
 
-    def test_connect_first_call_exception(self):
-        mock_logger = mock.Mock()
-        mock_publisher = mock.Mock()
-
-        config_dict = {
-            'protocol': getattr(paho.mqtt.client, self.protocol_string, 0),
-            'clientid': helpers.random_string(),
-            'log_mqtt': random.choice([True, False]),
-            'username': None,
-            'password': None,
-            'host': helpers.random_string(),
-            'port': random.randint(1, 65535),
-            'keepalive': random.randint(1, 30),
-            'max_retries': random.choice([0, 2]),
-            'wait_between_retries': random.randint(0, 10),
-        }
-        config = configobj.ConfigObj(config_dict)
-
-        with mock.patch('user.MQTTPublishV2.time'):
-            with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
-                with mock.patch.object(user.MQTTPublishV2.mqtt.Client,
-                                       'connect',
-                                       side_effect=mqttstubs.ClientStub.connect_exception_first_call,
-                                       autospec=True) as mock_connect:
-
-                    self.class_under_test(mock_logger, mock_publisher, config)
-
-                    self.assertEqual(mock_connect.call_count, config_dict['max_retries'] + 1)
-                    self.assertEqual(mock_logger.logerr.call_count, 1)
-
-    def test_connect_subsequent_call_exception(self):
-        mock_logger = mock.Mock()
-        mock_publisher = mock.Mock()
-
-        config_dict = {
-            'protocol': getattr(paho.mqtt.client, self.protocol_string, 0),
-            'clientid': helpers.random_string(),
-            'log_mqtt': random.choice([True, False]),
-            'username': None,
-            'password': None,
-            'host': helpers.random_string(),
-            'port': random.randint(1, 65535),
-            'keepalive': random.randint(1, 30),
-            'max_retries': random.choice([1, 2]),
-            'wait_between_retries': random.randint(0, 10),
-        }
-        config = configobj.ConfigObj(config_dict)
-
-        with mock.patch('user.MQTTPublishV2.time'):
-            with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
-                with mock.patch.object(user.MQTTPublishV2.mqtt.Client,
-                                       'connect',
-                                       side_effect=mqttstubs.ClientStub.connect_exception_subsequent_calls,
-                                       autospec=True) as mock_connect:
-
-                    self.class_under_test(mock_logger, mock_publisher, config)
-
-                    self.assertEqual(mock_connect.call_count, config_dict['max_retries'] + 1)
-                    self.assertEqual(mock_logger.logerr.call_count, config_dict['max_retries'])
+        SUT.client.publish.assert_not_called()
+        SUT.client.loop_stop.assert_called_once_with()
 
     def test_will_set_with_defaults(self):
         mock_logger = mock.Mock()
@@ -295,7 +243,6 @@ class PublisherBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'lwt': {
                 'enable': True,
             }
@@ -324,7 +271,6 @@ class PublisherBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'lwt': {
                 'enable': True,
                 'topic': helpers.random_string(),
@@ -347,7 +293,7 @@ class PublisherBase(unittest.TestCase):
                                                               qos=config_dict['lwt']['qos'],
                                                               retain=config_dict['lwt']['retain'])
 
-    def test_publish_when_connected(self):
+    def test_publish(self):
         mock_logger = mock.Mock()
         mock_publisher = mock.Mock()
 
@@ -360,126 +306,24 @@ class PublisherBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
         }
         config = configobj.ConfigObj(config_dict)
 
         with mock.patch('user.MQTTPublishV2.time'):
             with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
                 with mock.patch.object(user.MQTTPublishV2.AbstractPublisher, '_connect'):
-                    with mock.patch.object(user.MQTTPublishV2.AbstractPublisher, '_reconnect') as mock_reconnect:
-                        with mock.patch.object(user.MQTTPublishV2.mqtt.Client, 'publish') as mock_publish:
-
-                            SUT = self.class_under_test(mock_logger, mock_publisher, config)
-
-                            SUT.connected = True
-                            time_stamp = random.randint(10, 10000)
-                            qos = random.randint(0, 10)
-                            retain = random.choice([True, False])
-                            topic = helpers.random_string()
-                            data = helpers.random_string()
-                            SUT.publish_message(time_stamp, qos, retain, topic, data)
-
-                            mock_reconnect.assert_not_called()
-                            mock_publish.assert_called_once_with(topic, data, qos=qos, retain=retain)
-
-    def test_publish_when_not_connected(self):
-        mock_logger = mock.Mock()
-        mock_publisher = mock.Mock()
-
-        config_dict = {
-            'protocol': getattr(paho.mqtt.client, self.protocol_string, 0),
-            'clientid': helpers.random_string(),
-            'log_mqtt': random.choice([True, False]),
-            'username': helpers.random_string(),
-            'password': helpers.random_string(),
-            'host': helpers.random_string(),
-            'port': random.randint(1, 65535),
-            'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
-        }
-        config = configobj.ConfigObj(config_dict)
-
-        with mock.patch('user.MQTTPublishV2.time'):
-            with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
-                with mock.patch.object(user.MQTTPublishV2.AbstractPublisher, '_connect'):
-                    with mock.patch.object(user.MQTTPublishV2.AbstractPublisher, '_reconnect') as mock_reconnect:
-                        with mock.patch.object(user.MQTTPublishV2.mqtt.Client, 'publish') as mock_publish:
-
-                            SUT = self.class_under_test(mock_logger, mock_publisher, config)
-
-                            SUT.connected = False
-                            time_stamp = random.randint(10, 10000)
-                            qos = random.randint(0, 10)
-                            retain = random.choice([True, False])
-                            topic = helpers.random_string()
-                            data = helpers.random_string()
-                            SUT.publish_message(time_stamp, qos, retain, topic, data)
-
-                            mock_reconnect.assert_called_once_with()
-                            mock_publish.assert_called_once_with(topic, data, qos=qos, retain=retain)
-
-    def test_reconnect_connection(self):
-        mock_logger = mock.Mock()
-        mock_publisher = mock.Mock()
-
-        config_dict = {
-            'protocol': getattr(paho.mqtt.client, self.protocol_string, 0),
-            'clientid': helpers.random_string(),
-            'log_mqtt': random.choice([True, False]),
-            'username': helpers.random_string(),
-            'password': helpers.random_string(),
-            'host': helpers.random_string(),
-            'port': random.randint(1, 65535),
-            'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
-        }
-        config = configobj.ConfigObj(config_dict)
-
-        with mock.patch('user.MQTTPublishV2.time'):
-            with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
-                with mock.patch.object(user.MQTTPublishV2.AbstractPublisher, '_connect'):
-                    with mock.patch.object(user.MQTTPublishV2.mqtt.Client,
-                                           'reconnect',
-                                           side_effect=mqttstubs.ClientStub.reconnect_with_connection,
-                                           autospec=True) as mock_reconnect:
+                    with mock.patch.object(user.MQTTPublishV2.mqtt.Client, 'publish') as mock_publish:
 
                         SUT = self.class_under_test(mock_logger, mock_publisher, config)
-                        SUT._reconnect()
 
-                        mock_reconnect.assert_called_once()
+                        time_stamp = random.randint(10, 10000)
+                        qos = random.randint(0, 10)
+                        retain = random.choice([True, False])
+                        topic = helpers.random_string()
+                        data = helpers.random_string()
+                        SUT.publish_message(time_stamp, qos, retain, topic, data)
 
-    def test_reconnect_no_connection(self):
-        mock_logger = mock.Mock()
-        mock_publisher = mock.Mock()
-
-        config_dict = {
-            'protocol': getattr(paho.mqtt.client, self.protocol_string, 0),
-            'clientid': helpers.random_string(),
-            'log_mqtt': random.choice([True, False]),
-            'username': helpers.random_string(),
-            'password': helpers.random_string(),
-            'host': helpers.random_string(),
-            'port': random.randint(1, 65535),
-            'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
-            'wait_between_retries': random.randint(0, 10),
-        }
-        config = configobj.ConfigObj(config_dict)
-
-        with mock.patch('user.MQTTPublishV2.time'):
-            with mqttstubs.patch(user.MQTTPublishV2.mqtt, "Client", mqttstubs.ClientStub):
-                with mock.patch.object(user.MQTTPublishV2.AbstractPublisher, '_connect'):
-                    with mock.patch.object(user.MQTTPublishV2.mqtt.Client,
-                                           'reconnect',
-                                           side_effect=mqttstubs.ClientStub.reconnect_without_connection,
-                                           autospec=True) as mock_reconnect:
-
-                        with self.assertRaises(user.MQTTPublishV2.CannotConnectError):
-                            SUT = self.class_under_test(mock_logger, mock_publisher, config)
-                            SUT._reconnect()
-
-                            self.assertEqual(mock_reconnect.call_count, config_dict['max_retries'] + 1)
+                        mock_publish.assert_called_once_with(topic, data, qos=qos, retain=retain)
 
 
 class TLSBase(unittest.TestCase):
@@ -499,7 +343,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string()
@@ -535,7 +378,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string(),
@@ -573,7 +415,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string(),
@@ -611,7 +452,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string(),
@@ -649,7 +489,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string(),
@@ -687,7 +526,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string(),
@@ -725,7 +563,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string(),
@@ -763,7 +600,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string(),
@@ -801,7 +637,6 @@ class TLSBase(unittest.TestCase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': random.randint(0, 10),
             'tls': {
                 'enable': True,
                 'ca_certs': helpers.random_string(),

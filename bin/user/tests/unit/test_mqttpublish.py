@@ -70,6 +70,7 @@ class TestConfigureTopics(unittest.TestCase):
                         'append_unit_label': True,
                         'conversion_type': None,
                         'format': '%s',
+                        'minimum_interval': 0,
                         'fields': {}
                     }
                 }
@@ -116,6 +117,7 @@ class TestConfigureTopics(unittest.TestCase):
                         'append_unit_label': True,
                         'conversion_type': None,
                         'format': '%s',
+                        'minimum_interval': 0,
                         'fields': {
                             field1: {
                                 'name': field1,
@@ -125,7 +127,9 @@ class TestConfigureTopics(unittest.TestCase):
                                 'publish_none_value': False,
                                 'append_unit_label': True,
                                 'conversion_type': None,
-                                'format_string': '%s'
+                                'format_string': '%s',
+                                'round': None,
+                                'suppression_threshold': 0
                             }
                         }
                     }
@@ -133,6 +137,18 @@ class TestConfigureTopics(unittest.TestCase):
 
                 self.assertDictEqual(topics_loop, expected_topics)
                 self.assertDictEqual(topics_archive, expected_topics)
+
+class TestNewRecord(unittest.TestCase):
+    def test_record_is_copied(self):
+        SUT = user.MQTTPublishV2.MQTTPublish.__new__(user.MQTTPublishV2.MQTTPublish)
+        SUT._thread = mock.Mock()
+        SUT.data_queue = mock.Mock()
+        data = {'dateTime': 1, 'outTemp': 2}
+        for handler in (SUT.new_loop_packet, SUT.new_archive_record):
+            handler(mock.Mock(packet=data, record=data))
+            queued = SUT.data_queue.put.call_args.args[0]['data']
+            self.assertEqual(queued, data)
+            self.assertIsNot(queued, data)
 
 if __name__ == '__main__':
     helpers.run_tests()

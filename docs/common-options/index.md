@@ -26,16 +26,27 @@ Controls the MQTT logging.
 Valid values are `true` or `false`.
 The default value is `true`.
 
-### max_retries
+### min_delay
 
-The maximum number of times to try to reconnect.
-If unable to connect within `max_retries`, the publishing thread will be shutdown.
-The default value is `5`.
+The number of seconds to wait before trying to reconnect.
+The wait doubles with each failed attempt, up to `max_delay`. There is no limit to the number of attempts.
+Data is kept until there is a connection again.
+The default value is `1`.
 
-### wait_between_retries
+### max_delay
 
-The number of secconds to wait before trying to reconnect when there is a connection error.
-The default is `5`.
+The maximum number of seconds to wait before trying to reconnect.
+The default value is `60`.
+
+### wait_for_inflight
+
+The maximum number of seconds to wait, when WeeWX is stopped, for the broker to confirm the last messages.
+Only applies to messages with a `qos` of `1` or `2`.
+The default value is `2`.
+
+### max_retries, wait_between_retries
+
+No longer used, see `min_delay` and `max_delay`.
 
 ### max_thread_restarts
 

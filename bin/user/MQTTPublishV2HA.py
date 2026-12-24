@@ -13,6 +13,7 @@ https://www.home-assistant.io/integrations/mqtt/#device-discovery-payload
 
 import json
 import re
+import threading
 
 import weewx.defaults
 import weewx.units
@@ -122,6 +123,9 @@ class HomeAssistant:
         """ topics is a list of the configured topic dictionaries, ie loop and archive. """
         self.logger = logger
         self.labels = labels or {}
+        # update is called by the publishing thread and on_message by paho's network thread.
+        # It must not be held while calling paho.
+        self.lock = threading.Lock()
 
         self.qos = to_int(ha_dict.get("qos", 0))
         self.birth_topic = ha_dict.get("birth_topic", "homeassistant/status")
@@ -198,9 +202,11 @@ class HomeAssistant:
 
         self.logger.loginf("Home Assistant is online, sending discovery messages.")
         for device_id, device in self.devices.items():
-            if device["payload"]["components"]:
+            with self.lock:
+                if not device["payload"]["components"]:
+                    continue
                 (topic, data) = self._discovery_message(device_id)
-                client.publish(topic, data, qos=device["qos"], retain=device["retain"])
+            client.publish(topic, data, qos=device["qos"], retain=device["retain"])
 
     def update(self, publisher, time_stamp, topic, topic_dict, record):
         """ Send the discovery message of each device that has not seen some of the fields in the record before. """
@@ -214,11 +220,12 @@ class HomeAssistant:
             if not new_fields:
                 continue
 
-            for field in new_fields:
-                components[field] = self._build_component(device_id, topic, topic_dict, field, record[field])
+            with self.lock:
+                for field in new_fields:
+                    components[field] = self._build_component(device_id, topic, topic_dict, field, record[field])
+                (discovery_topic, data) = self._discovery_message(device_id)
 
             self.logger.loginf(f"Adding to Home Assistant device, {device_id}: {', '.join(new_fields)}")
-            (discovery_topic, data) = self._discovery_message(device_id)
             publisher.publish_message(time_stamp, device["qos"], device["retain"], discovery_topic, data)
 
     def _discovery_message(self, device_id):
@@ -248,8 +255,10 @@ class HomeAssistant:
             if individual:
                 component["value_template"] = "{{ as_datetime(value | float) if value else none }}"
             else:
-                component["value_template"] = (f"{{% set ts = value_json.get('{field}') %}}"
-                                               "{{ as_datetime(ts | float) if ts else none }}")
+                # A message does not always have all of the fields, keep the current value when it doesn't
+                component["value_template"] = (f"{{% if '{field}' in value_json %}}{{% set ts = value_json['{field}'] %}}"
+                                               "{{ as_datetime(ts | float) if ts else none }}"
+                                               "{% else %}{{ this.state }}{% endif %}")
         else:
             if individual:
                 component["value_template"] = "{{ value }}"

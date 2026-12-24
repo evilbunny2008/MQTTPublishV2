@@ -11,6 +11,8 @@ from unittest import mock
 
 import helpers
 
+import configobj
+import json
 import random
 import time
 
@@ -95,6 +97,61 @@ class TestPublishWeeWXThread(unittest.TestCase):
             (_, value) = user.MQTTPublishV2.PublishWeeWXThread.update_field(
                 mock.Mock(), topic_dict, field_dict, 'outTemp', 70.456, 1)
             self.assertEqual(value, expected)
+
+    def test_round(self):
+        topic_dict = {'unit_system': 1, 'append_unit_label': False}
+        for (value, field_dict, expected) in ((5.000000004, {'round': 1}, 5.0),
+                                              (5.26, {'round': 1, 'conversion_type': 'string', 'format_string': '%s'}, '5.3'),
+                                              (5.26, {'round': None}, 5.26),
+                                              (5, {'round': 1}, 5),
+                                              (None, {'round': 1}, None)):
+            (_, result) = user.MQTTPublishV2.PublishWeeWXThread.update_field(
+                mock.Mock(), topic_dict, field_dict, 'outTemp', value, 1)
+            self.assertEqual(result, expected)
+
+class TestMinimumInterval(unittest.TestCase):
+    def publish(self, records, data_type='json', **options):
+        """ Publish the records and return the messages sent for each of them. """
+        config = configobj.ConfigObj({'topics': {'topic': {
+            'type': data_type, 'binding': 'loop', 'append_unit_label': False, **options,
+            'fields': {'outTemp': {'suppression_threshold': 0.5}, 'UV': {}, 'windDir': {'conversion_type': 'ordinal_compass'}}}}})
+        service = user.MQTTPublishV2.MQTTPublish.__new__(user.MQTTPublishV2.MQTTPublish)
+        service.logger = mock.Mock()
+        (topics, _) = service.configure_topics(config)
+
+        SUT = user.MQTTPublishV2.PublishWeeWXThread(mock.Mock(), (None, {}), (topics, {}), None)
+        messages = []
+        for (time_stamp, record) in records:
+            SUT.publisher = mock.Mock()
+            SUT.publish_row(time_stamp, {'usUnits': 1, **record}, topics)
+            messages.append({call.args[3]: call.args[4] for call in SUT.publisher.publish_message.call_args_list})
+        return messages
+
+    RECORDS = [
+        (600, {'outTemp': 70.0, 'UV': 1, 'windDir': 90}),
+        (610, {'outTemp': 70.4, 'UV': 1, 'windDir': 91}),  # within the threshold, and still E
+        (620, {'outTemp': 70.6, 'UV': 2, 'windDir': 180}),  # compared to what was published, not to the record before
+        (630, {'outTemp': 70.6, 'UV': 2, 'windDir': 180}),
+        (900, {'outTemp': 70.6, 'UV': 2, 'windDir': 180}),  # the next interval
+    ]
+
+    def test_only_changes(self):
+        messages = [json.loads(m['topic']) if m else None for m in self.publish(self.RECORDS, minimum_interval=5)]
+        self.assertEqual(messages, [
+            {'outTemp': 70.0, 'UV': 1, 'windDir': 'E'},
+            None,
+            {'outTemp': 70.6, 'UV': 2, 'windDir': 'S'},
+            None,
+            {'outTemp': 70.6, 'UV': 2, 'windDir': 'S'},
+        ])
+
+    def test_individual(self):
+        messages = self.publish(self.RECORDS[:2] + [(620, {'outTemp': 70.4, 'UV': 5, 'windDir': 90})],
+                                data_type='individual', minimum_interval=5)
+        self.assertEqual(messages[1:], [{}, {'topic/UV': 5}])
+
+    def test_off_by_default(self):
+        self.assertTrue(all(self.publish(self.RECORDS)))
 
 if __name__ == '__main__':
     helpers.run_tests()

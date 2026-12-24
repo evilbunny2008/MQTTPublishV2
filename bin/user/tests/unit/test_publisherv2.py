@@ -38,7 +38,6 @@ class TestPublisherV2(PublisherBase):
             'host': helpers.random_string(),
             'port': random.randint(1, 65535),
             'keepalive': random.randint(1, 30),
-            'max_retries': 0,
         }
         config = configobj.ConfigObj(config_dict)
 

@@ -45,3 +45,14 @@ By default no conversion is done.
 The formatting to apply to the data being published.
 Only used when `conversion_type` is `string`.
 The default value is `%s`.
+
+### round
+
+The number of decimals to round the data to, after converting it to `unit`.
+The default is the value of the topic.
+
+### suppression_threshold
+
+How much the value has to differ from the last one published to count as changed.
+Only used when the topic has a `minimum_interval`.
+The default is the value of the topic.
