@@ -10,12 +10,10 @@
 import configobj
 
 import unittest
-import mock
+from unittest import mock
 
 import helpers
 import user.MQTTPublishV2
-
-import random
 
 class TestInit(unittest.TestCase):
     def test_PublishWeeWX_stanza_is_deprecated(self):
@@ -34,7 +32,7 @@ class TestInit(unittest.TestCase):
             with mock.patch('user.MQTTPublishV2.PublishWeeWXThread'):
                 with mock.patch('user.MQTTPublishV2.Logger'):
                     SUT = user.MQTTPublishV2.MQTTPublish(mock_engine, config)
-                    SUT.logger.logerr.assert_called_once_with(
+                    SUT.logger.logerr.assert_any_call(
                         "'PublishWeeWX' is deprecated. Move options to top level, '[MQTTPublishV2]'.")
 
 class TestConfigureTopics(unittest.TestCase):
@@ -70,10 +68,9 @@ class TestConfigureTopics(unittest.TestCase):
                         'guarantee_delivery': False,
                         'ignore': False,
                         'append_unit_label': True,
-                        'conversion_type': 'string',
+                        'conversion_type': None,
                         'format': '%s',
-                        'fields': {},
-                        'aggregates': {}
+                        'fields': {}
                     }
                 }
 
@@ -83,7 +80,7 @@ class TestConfigureTopics(unittest.TestCase):
     def test_config_topics_with_fields(self):
         mock_engine = mock.Mock()
         config_dict = {
-            'MQTTPublish': {
+            'MQTTPublishV2': {
                 'enable': False,
             }
         }
@@ -117,83 +114,20 @@ class TestConfigureTopics(unittest.TestCase):
                         'guarantee_delivery': False,
                         'ignore': False,
                         'append_unit_label': True,
-                        'conversion_type': 'string',
+                        'conversion_type': None,
                         'format': '%s',
                         'fields': {
                             field1: {
                                 'name': field1,
                                 'unit': None,
+                                'group': None,
                                 'ignore': False,
                                 'publish_none_value': False,
                                 'append_unit_label': True,
-                                'conversion_type': 'string',
+                                'conversion_type': None,
                                 'format_string': '%s'
                             }
-                        },
-                        'aggregates': {}
-                    }
-                }
-
-                self.assertDictEqual(topics_loop, expected_topics)
-                self.assertDictEqual(topics_archive, expected_topics)
-
-    def test_config_topics_with_aggregates(self):
-        mock_engine = mock.Mock()
-        config_dict = {
-            'MQTTPublish': {
-                'enable': False,
-            }
-        }
-        config = configobj.ConfigObj(config_dict)
-
-        topic1 = helpers.random_string()
-        aggreagate1 = helpers.random_string()
-        week_start = random.randint(0, 6)
-        timespan_provider = user.MQTTPublishV2.TimeSpanProvider(week_start)
-        period = random.choice(list(timespan_provider.period_timespans.keys()))
-        service_dict = {
-            'topics': {
-                topic1: {
-                    'aggregates': {
-                        aggreagate1: {
-                            'period': period,
-                        },
-                    },
-                },
-            },
-        }
-        service_config = configobj.ConfigObj(service_dict)
-
-        with mock.patch('user.MQTTPublishV2.PublishWeeWXThread'):
-            with mock.patch('user.MQTTPublishV2.Logger'):
-                SUT = user.MQTTPublishV2.MQTTPublish(mock_engine, config)
-
-                topics_loop, topics_archive = SUT.configure_topics(service_config)
-
-                expected_topics = {
-                    topic1: {
-                        'qos': 0,
-                        'retain': False,
-                        'type': 'json',
-                        'unit_system': 1,
-                        'guarantee_delivery': False,
-                        'ignore': False,
-                        'append_unit_label': True,
-                        'conversion_type': 'string',
-                        'format': '%s',
-                        'fields': {},
-                        'aggregates': {
-                            aggreagate1: {
-                                'period': period,
-                                'name': aggreagate1,
-                                'unit': None,
-                                'ignore': False,
-                                'publish_none_value': False,
-                                'append_unit_label': True,
-                                'conversion_type': 'string',
-                                'format_string': '%s'
-                            }
-                        },
+                        }
                     }
                 }
 

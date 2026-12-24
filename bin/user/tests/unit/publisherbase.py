@@ -13,7 +13,7 @@ import random
 import ssl
 
 import unittest
-import mock
+from unittest import mock
 
 import helpers
 import mqttstubs

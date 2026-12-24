@@ -11,7 +11,7 @@ import paho.mqtt
 import random
 
 import unittest
-import mock
+from unittest import mock
 
 import helpers
 

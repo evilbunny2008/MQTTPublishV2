@@ -464,7 +464,7 @@ class MQTTPublish(StdService):
 
         #  backwards compatability
         if "PublishWeeWX" in service_dict.sections:
-            self.logger.logerr("'PublishWeeWX' is deprecated. Move options to top level, '[MQTTPublish]'.")
+            self.logger.logerr("'PublishWeeWX' is deprecated. Move options to top level, '[MQTTPublishV2]'.")
             service_dict = config_dict.get("MQTTPublishV2", {}).get("PublishWeeWX", {})
 
         self.enable = to_bool(service_dict.get("enable", True))

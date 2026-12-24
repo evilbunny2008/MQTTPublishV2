@@ -7,7 +7,7 @@
 # pylint: disable=missing-module-docstring, missing-class-docstring, missing-function-docstring
 # pylint: disable=invalid-name
 import unittest
-import mock
+from unittest import mock
 
 import helpers
 

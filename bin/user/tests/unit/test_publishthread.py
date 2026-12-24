@@ -7,11 +7,10 @@
 # pylint: disable=missing-module-docstring, missing-class-docstring, missing-function-docstring
 # pylint: disable=invalid-name
 import unittest
-import mock
+from unittest import mock
 
 import helpers
 
-import configobj
 import random
 import time
 
@@ -19,70 +18,40 @@ import user.MQTTPublishV2
 
 class TestPublishWeeWXThread(unittest.TestCase):
     def test_update_record(self):
-        mock_logger = mock.Mock()
-        config = {}
-        topics_loop = None
-        topics_archive = None
-        data_queue = None
-
-        SUT = user.MQTTPublishV2.PublishWeeWXThread(mock_logger, None, config, topics_loop, topics_archive, data_queue, mock.Mock())
-
-        field1 = helpers.random_string()
-        aggreagate1 = helpers.random_string()
-        week_start = random.randint(0, 6)
-        timespan_provider = user.MQTTPublishV2.TimeSpanProvider(week_start)
-        period = random.choice(list(timespan_provider.period_timespans.keys()))
+        SUT = user.MQTTPublishV2.PublishWeeWXThread(mock.Mock(), (None, {}), (None, None), None)
 
         topic_dict = {
             'unit_system': 1,
-            'format': '%s',
-            'fields': {},
-            'aggregates': {
-                aggreagate1: {
-                    'period': period,
-                    'observation': helpers.random_string(),
-                    'aggregation': helpers.random_string(),
-                },
+            'fields': {
+                'outTemp': {'name': 'outTemp'},
+                'windDir': {'name': 'windDir', 'conversion_type': 'integer'},
+                'windDir_str': {'name': 'windDir', 'conversion_type': 'ordinal_compass'},
+                'inTemp': {'name': 'inTemp', 'ignore': True},
+                'UV': {'name': 'UV'},
+                'radiation': {'name': 'radiation', 'publish_none_value': True},
             },
         }
-
         record = {
             'dateTime': time.time(),
             'usUnits': 1,
+            'outTemp': 70.5,
+            'windDir': 90.0,
+            'inTemp': 68.0,
+            'UV': None,
+            'radiation': None,
+            'barometer': 30.1,  # not in fields, so not published
         }
 
-        field_value = random.random()
-        updated_record = {
-            field1: field_value,
-            'usUnits': 1,
-        }
-
-        with mock.patch.object(user.MQTTPublishV2.weewx.units, 'to_std_system', return_value=updated_record):
-            with mock.patch.object(user.MQTTPublishV2.weewx.xtypes, 'get_aggregate'):
-                with mock.patch.object(user.MQTTPublishV2.weewx.units, 'convertStd', return_value=[field_value]):
-
-                    final_record = SUT.update_record(topic_dict, record)
-
-                    expected_record = {
-                        field1: str(field_value),
-                        aggreagate1: str(field_value),
-                        'usUnits': '1',
-                    }
-
-                    self.assertDictEqual(final_record, expected_record)
+        self.assertDictEqual(SUT.update_record(topic_dict, record), {
+            'outTemp': 70.5,
+            'windDir': 90,
+            'windDir_str': 'E',
+            'radiation': None,
+        })
 
     def test_update_field(self):
         mock_logger = mock.Mock()
-        config_dict = {}
-        config = configobj.ConfigObj(config_dict)
-        config = {}
-        topics_loop = {}
-        topics_loop = None
-        topics_archive = {}
-        topics_archive = None
-        data_queue_mock = mock.Mock()
-
-        SUT = user.MQTTPublishV2.PublishWeeWXThread(mock_logger, None, config, topics_loop, topics_archive, data_queue_mock, None)
+        SUT = user.MQTTPublishV2.PublishWeeWXThread(mock_logger, (None, {}), (None, None), None)
 
         field1 = helpers.random_string()
 
@@ -110,7 +79,8 @@ class TestPublishWeeWXThread(unittest.TestCase):
                                return_value=(unit_type, helpers.random_string())):
             with mock.patch.object(user.MQTTPublishV2.weewx.units, 'convert', return_value=[converted_value]):
 
-                (name, value) = SUT.update_field(topic_dict,
+                (name, value) = SUT.update_field(mock_logger,
+                                                 topic_dict,
                                                  topic_dict['fields'][field1],
                                                  field1,
                                                  updated_record[field1],

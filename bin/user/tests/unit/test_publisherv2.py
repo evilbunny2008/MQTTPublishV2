@@ -8,7 +8,7 @@
 # pylint: disable=invalid-name
 
 import unittest
-import mock
+from unittest import mock
 
 import paho.mqtt
 

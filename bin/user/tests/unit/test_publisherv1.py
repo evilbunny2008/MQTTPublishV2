@@ -10,7 +10,7 @@
 import helpers
 import random
 
-import mock
+from unittest import mock
 
 import configobj
 import paho.mqtt
