@@ -31,6 +31,8 @@ import weewx
 from weeutil.weeutil import to_bool, to_float, to_int
 from weewx.engine import StdService
 
+from user.MQTTPublishV2HA import HomeAssistant
+
 
 class CannotConnectError(ConnectionError):
     """ Cannot connect to broker. """
@@ -75,6 +77,7 @@ class AbstractPublisher(abc.ABC):
 
         self.publisher = publisher
         self.mqtt_config = mqtt_config
+        self.home_assistant = mqtt_config.get("home_assistant")
 
         # Number of seconds to wait for connection processing
         # ToDo: make configurable
@@ -82,6 +85,8 @@ class AbstractPublisher(abc.ABC):
 
         self.client = self.get_client(mqtt_config["clientid"], mqtt_config["protocol"])
         self.set_callbacks(mqtt_config["log_mqtt"])
+        if self.home_assistant is not None:
+            self.client.on_message = self.home_assistant.on_message
 
         if mqtt_config["username"] is not None and mqtt_config["password"] is not None:
             self.client.username_pw_set(mqtt_config["username"], mqtt_config["password"])
@@ -193,7 +198,8 @@ class AbstractPublisher(abc.ABC):
         try:
             valid_tls_versions["tlsv12"] = ssl.PROTOCOL_TLSv1_2
         except AttributeError:
-            pass
+            # Newer OpenSSL builds drop the legacy constant, but still support TLS 1.2
+            valid_tls_versions["tlsv12"] = ssl.PROTOCOL_TLS_CLIENT
         try:
             valid_tls_versions["sslv2"] = ssl.PROTOCOL_SSLv2
         except AttributeError:
@@ -310,7 +316,7 @@ class PublisherV1(AbstractPublisher):
     def on_log(self, _client, _userdata, level, msg):
         self.mqtt_logger[level](f"MQTT log: {msg}")
 
-    def on_connect(self, _client, _userdata, flags, reason_code, properties=None):
+    def on_connect(self, client, _userdata, flags, reason_code, properties=None):
         # https://pypi.org/project/paho-mqtt/#on-connect
         # reason_code:
         # 0: Connection successful
@@ -320,6 +326,10 @@ class PublisherV1(AbstractPublisher):
         # 4: Connection refused - bad username or password
         # 5: Connection refused - not authorised
         # 6-255: Currently unused.
+        if int(reason_code) != 0:
+            self.logger.logerr(f"Connection refused with result code {int(reason_code)}, {mqtt.connack_string(reason_code)}")
+            return
+
         self.logger.loginf(f"Connected with result code {int(reason_code)}, {mqtt.error_string(reason_code)}")
         self.logger.loginf(f"Connected flags {str(flags)}")
         if self.lwt_dict is not None and to_bool(self.lwt_dict.get("enable", True)):
@@ -327,6 +337,8 @@ class PublisherV1(AbstractPublisher):
                                 payload=self.lwt_dict.get("online_payload", "online"),
                                 qos=to_int(self.lwt_dict.get("qos", 0)),
                                 retain=to_bool(self.lwt_dict.get("retain", True)))
+        if self.home_assistant is not None:
+            self.home_assistant.on_connect(client)
         self.connected = True
 
     def on_disconnect(self, _client, _userdata, flags_rc, reason_code=None, properties=None):
@@ -372,7 +384,11 @@ class PublisherV2(AbstractPublisher):
     def on_log(self, _client, _userdata, level, msg):
         self.mqtt_logger[level](f"MQTT log: {msg}")
 
-    def on_connect(self, _client, _userdata, flags, reason_code, _properties):
+    def on_connect(self, client, _userdata, flags, reason_code, _properties):
+        if int(reason_code.value) != 0:
+            self.logger.logerr(f"Connection refused with result code {int(reason_code.value)}, {reason_code}")
+            return
+
         self.logger.loginf(f"Connected with result code {int(int(reason_code.value))}")
         self.logger.loginf(f"Connected flags {str(flags)}")
         if self.lwt_dict is not None and to_bool(self.lwt_dict.get("enable", True)):
@@ -380,6 +396,8 @@ class PublisherV2(AbstractPublisher):
                                 payload=self.lwt_dict.get("online_payload", "online"),
                                 qos=to_int(self.lwt_dict.get("qos", 0)),
                                 retain=to_bool(self.lwt_dict.get("retain", True)))
+        if self.home_assistant is not None:
+            self.home_assistant.on_connect(client)
         self.connected = True
 
     def on_disconnect(self, _client, _userdata, _flags, reason_code, _properties):
@@ -466,11 +484,11 @@ class MQTTPublish(StdService):
 
         self.mqtt_config["max_retries"] = to_int(service_dict.get("max_retries", 5))
         self.mqtt_config["wait_between_retries"] = to_int(service_dict.get("wait_between_retries", 5))
-        self.mqtt_config["log_mqtt"] = to_bool(service_dict.get("mqtt_log", False))
+        self.mqtt_config["log_mqtt"] = to_bool(service_dict.get("log_mqtt", service_dict.get("mqtt_log", False)))
         self.mqtt_config["host"] = service_dict.get("host", "localhost")
         self.mqtt_config["port"] = to_int(service_dict.get("port", 1883))
-        self.mqtt_config["username"] = service_dict.get("username", None)
-        self.mqtt_config["password"] = service_dict.get("password", None)
+        self.mqtt_config["username"] = service_dict.get("username") or None
+        self.mqtt_config["password"] = service_dict.get("password") or None
         self.mqtt_config["clientid"] = service_dict.get("clientid", "MQTTPublish-" + str(random.randint(1000, 9999)))
 
         protocol_string = service_dict.get("protocol", "MQTTv311")
@@ -482,6 +500,14 @@ class MQTTPublish(StdService):
         sanitized_mqtt_config = {k: self.mqtt_config[k] for k in set(list(self.mqtt_config.keys())) - set(exclude_keys)}
         self.logger.logdbg(f"sanitized mqtt_config removed {exclude_keys}")
         self.logger.logdbg(f"sanitized_mqtt_config is {sanitized_mqtt_config}")
+
+        ha_dict = service_dict.get("home_assistant")
+        if ha_dict is not None and to_bool(ha_dict.get("enable", True)):
+            self.mqtt_config["home_assistant"] = HomeAssistant(self.logger,
+                                                               ha_dict,
+                                                               self.mqtt_config["lwt"],
+                                                               [self.topics_loop, self.topics_archive],
+                                                               HomeAssistant.get_labels(config_dict))
 
         self.max_thread_restarts = to_int(service_dict.get("max_thread_restarts", 2))
         # ToDo: change this so it gets reset to zero when the thread is fully up and running (connected) - not as easy as it sounds
@@ -542,6 +568,15 @@ class MQTTPublish(StdService):
         """ Configure the fields. """
         fields = {}
         archive_fields = {}
+        topic_periods = {
+            "day": day,
+            "yesterday": yesterday,
+            "month": month,
+            "last_month": last_month,
+            "year": year,
+            "last_year": last_year,
+            "alltime": alltime,
+        }
         if fields_dict:
             for field in fields_dict.sections:
                 fields[field] = {}
@@ -561,25 +596,11 @@ class MQTTPublish(StdService):
                 fields[field]["conversion_type"] = field_dict.get("conversion_type", conversion_type)
                 fields[field]["format_string"] = field_dict.get("format_string", format_string)
 
-                day = to_bool(field_dict.get("day", day))
-                yesterday = to_bool(field_dict.get("yesterday", yesterday))
-                month = to_bool(field_dict.get("month", month))
-                last_month = to_bool(field_dict.get("last_month", last_month))
-                year = to_bool(field_dict.get("year", year))
-                last_year = to_bool(field_dict.get("last_year", last_year))
-                alltime = to_bool(field_dict.get("alltime", last_year))
-
                 tmp_minmax = field_dict.get("minmax", minmax)
 
-                periods = {
-                    "day": day,
-                    "yesterday": yesterday,
-                    "month": month,
-                    "last_month": last_month,
-                    "year": year,
-                    "last_year": last_year,
-                    "alltime": alltime,
-                }
+                # Each field starts from the topic's settings, not those of the previous field
+                periods = {period: to_bool(field_dict.get(period, default))
+                           for period, default in topic_periods.items()}
 
                 for period, is_active in periods.items():
 
@@ -587,7 +608,7 @@ class MQTTPublish(StdService):
                     if is_active:
                         new_field = f"{period}_" + field
 
-                    if not (tmp_minmax is None or day or yesterday or month or last_month or year or last_year):
+                    if not (tmp_minmax is None or any(periods.values())):
                         archive_fields[new_field] = copy.deepcopy(fields[field])
 
                     else:
@@ -836,6 +857,7 @@ class PublishWeeWXThread(threading.Thread):
         self.topics_loop = topics_loop
         self.topics_archive = topics_archive
         self.lwt_dict = mqtt_config.get("lwt")
+        self.home_assistant = mqtt_config.get("home_assistant")
 
         self.data_queue = data_queue
         self.threading_event = threading.Event()
@@ -942,6 +964,11 @@ class PublishWeeWXThread(threading.Thread):
 
         return name, formatted_value
 
+    def _update_home_assistant(self, time_stamp, topic, topic_dict, record):
+        """ Tell Home Assistant about any new fields, before their data is published. """
+        if self.home_assistant is not None:
+            self.home_assistant.update(self.publisher, time_stamp, topic, topic_dict, record)
+
     def publish_row(self, time_stamp, data, topics):
         """ Publish the data. """
         record = data
@@ -949,6 +976,7 @@ class PublishWeeWXThread(threading.Thread):
         for topic in topics:
             if topics[topic]["type"] == "json":
                 updated_record = self.update_record(topics[topic], record)
+                self._update_home_assistant(time_stamp, topic, topics[topic], updated_record)
                 self.publisher.publish_message(time_stamp,
                                                topics[topic]["qos"],
                                                topics[topic]["retain"],
@@ -964,6 +992,7 @@ class PublishWeeWXThread(threading.Thread):
                                                data_keyword)
             if topics[topic]["type"] == "individual":
                 updated_record = self.update_record(topics[topic], record)
+                self._update_home_assistant(time_stamp, topic, topics[topic], updated_record)
                 for key, value in updated_record.items():
                     self.publisher.publish_message(time_stamp,
                                                    topics[topic]["qos"],

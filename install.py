@@ -31,7 +31,7 @@ class MQTTPublishInstaller(ExtensionInstaller):
             'description': ' Publish WeeWX data to a MQTT broker.',
             'author': 'John Smith',
             'author_email': "deltafoxtrot256+MQTTPublishV2@gmail.com",
-            'files': [('bin/user', ['bin/user/MQTTPublishV2.py'])],
+            'files': [('bin/user', ['bin/user/MQTTPublishV2.py', 'bin/user/MQTTPublishV2HA.py'])],
             'restful_services': 'user.MQTTPublishV2.PublishWeeWX',
         }
 

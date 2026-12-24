@@ -62,3 +62,5 @@ source ~/weewx-venv/bin/activate
 ## Configuring
 
 See the [weewx-sample.conf](https://github.com/evilbunny2008/MQTTPublishV2/blob/main/weewx-sample.conf) for an example stanze
+
+To have the published data show up in Home Assistant, see [Home Assistant discovery](home-assistant/index.md).
