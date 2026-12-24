@@ -45,5 +45,6 @@ The default value is `None`.
 ### tls_version
 
 The version of the SSL/TLS protocol to be used.
-Valid values are `sslv2`, `sslv23`, `sslv3`, `tls`, `tlsv1`, `tlsv11`, or `tlsv12`.
-The default value is `tlsv12`.
+Valid values are `sslv2`, `sslv23`, `sslv3`, `tls`, `tlsv1`, `tlsv11`, `tlsv12`, or `tlsv13`.
+The default value is `tls`, which uses the newest version that both this computer and the broker support.
+With `tlsv12` or `tlsv13` only that version is used, for example `tlsv13` does not connect to a broker without TLS 1.3.

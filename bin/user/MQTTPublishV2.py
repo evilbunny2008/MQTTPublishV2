@@ -233,7 +233,11 @@ class AbstractPublisher(abc.ABC):
         if valid_cert_reqs is None:
             raise ValueError(f"Invalid 'certs_required'., {tls_dict['certs_required']}")
 
-        tls_version = valid_tls_versions.get(tls_dict.get("tls_version", "tlsv12"))
+        if tls_dict.get("tls_version") == "tlsv13":
+            self._config_tlsv13(ca_certs, certfile, keyfile, valid_cert_reqs, ciphers)
+            return
+
+        tls_version = valid_tls_versions.get(tls_dict.get("tls_version", "tls"))
         if tls_version is None:
             raise ValueError(f"Invalid 'tls_version'., {tls_dict['tls_version']}")
 
@@ -243,6 +247,28 @@ class AbstractPublisher(abc.ABC):
                             cert_reqs=valid_cert_reqs,
                             tls_version=tls_version,
                             ciphers=ciphers)
+
+    def _config_tlsv13(self, ca_certs, certfile, keyfile, cert_reqs, ciphers):
+        """ Require TLS 1.3. Python has no protocol constant for it, so a minimum version is needed instead. """
+        if not ssl.HAS_TLSv1_3:
+            raise ValueError("Invalid 'tls_version'., tlsv13 is not supported by this OpenSSL install.")
+
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        # Has to be turned off before the certificate requirements can be
+        context.check_hostname = cert_reqs != ssl.CERT_NONE
+        context.verify_mode = cert_reqs
+
+        if ca_certs is not None:
+            context.load_verify_locations(ca_certs)
+        else:
+            context.load_default_certs()
+        if certfile is not None:
+            context.load_cert_chain(certfile, keyfile)
+        if ciphers is not None:
+            context.set_ciphers(ciphers)
+
+        self.client.tls_set_context(context)
 
     def publish_message(self, time_stamp, qos, retain, topic, data):
         """ Publish the message. """

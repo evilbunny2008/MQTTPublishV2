@@ -142,3 +142,4 @@ See [Home Assistant discovery](home-assistant/index.md) for all of the options.
 - `alltime` no longer follows `last_year`, it has to be set if it is wanted.
 - `log_mqtt` is now honoured, it was ignored before.
 - A connection that the broker refuses, such as for a wrong password, is now logged as an error and retried up to `max_retries` times.
+- `tls_version` now defaults to `tls` instead of `tlsv12`, so TLS 1.3 is used when the broker supports it. It can be required with `tlsv13`.

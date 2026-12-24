@@ -518,7 +518,7 @@ class TLSBase(unittest.TestCase):
                                                              certfile=None,
                                                              keyfile=None,
                                                              cert_reqs=ssl.CERT_REQUIRED,
-                                                             tls_version=ssl.PROTOCOL_TLSv1_2,
+                                                             tls_version=ssl.PROTOCOL_TLS,
                                                              ciphers=None)
 
     def test_missing_PROTOCOL_TLS(self):
