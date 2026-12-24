@@ -62,7 +62,7 @@ class TestPublishWeeWXThread(unittest.TestCase):
                     'unit': 'foobar',
                     'append_unit_label': True,
                     'conversion_type': 'float',
-                    'format': '%s'
+                    'format_string': '%s'
                 }
             },
         }
@@ -88,6 +88,13 @@ class TestPublishWeeWXThread(unittest.TestCase):
 
                 self.assertEqual(name, f"{field1}_{topic_dict['fields'][field1]['unit']}")
                 self.assertEqual(value, converted_value)
+
+    def test_format_string(self):
+        topic_dict = {'unit_system': 1, 'append_unit_label': False, 'conversion_type': 'string', 'format': '%.2f'}
+        for (field_dict, expected) in (({'format_string': '%.1f'}, '70.5'), ({}, '70.46')):
+            (_, value) = user.MQTTPublishV2.PublishWeeWXThread.update_field(
+                mock.Mock(), topic_dict, field_dict, 'outTemp', 70.456, 1)
+            self.assertEqual(value, expected)
 
 if __name__ == '__main__':
     helpers.run_tests()

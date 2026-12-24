@@ -37,9 +37,11 @@ The default value is ``true`.
 ### conversion_type
 
 The data type conversion to apply to the data being published.
-The default value is `string`.
+Valid values are `string`, `integer`, `float` or `ordinal_compass`.
+By default no conversion is done.
 
 ### format_string
 
 The formatting to apply to the data being published.
+Only used when `conversion_type` is `string`.
 The default value is `%s`.

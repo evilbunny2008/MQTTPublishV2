@@ -965,7 +965,7 @@ class PublishWeeWXThread(threading.Thread):
         #logger.loginf(f"converted_value: {converted_value}")
 
         conversion_type = field_dict.get("conversion_type", topic_dict.get("conversion_type"))
-        format_string = field_dict.get("format", topic_dict.get("format"))
+        format_string = field_dict.get("format_string", topic_dict.get("format"))
         if conversion_type == "integer":
             if converted_value is not None:
                 formatted_value = to_int(converted_value)
