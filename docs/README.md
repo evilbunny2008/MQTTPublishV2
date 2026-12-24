@@ -42,7 +42,7 @@ weectl extension install https://github.com/evilbunny2008/MQTTPublishV2/archive/
 ```
 
 where X.Y.Z is the release.
-The list of versions can be found at [https://github.com/evilbunny2008/MQTTPublishV2/tags](https://github.com/evilbunny2008/MQTTPublishV2/tags).
+The list of releases can be found at [https://github.com/evilbunny2008/MQTTPublishV2/releases](https://github.com/evilbunny2008/MQTTPublishV2/releases).
 
 The version under development can be installed from the main branch using the following invocation
 
